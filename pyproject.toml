@@ -9,6 +9,15 @@ dependencies = ["jax", "matplotlib", "scipy", "cma"]
 build-backend = "hatchling.build"
 requires = ["hatchling"]
 
+[tool.hatch.build]
+# src/pixwake is deliberately gitignored (not distributed), but hatchling uses
+# .gitignore for file selection by default, which would exclude the package
+# from its own editable install.
+ignore-vcs = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pixwake"]
+
 [tool.pixi.workspace]
 channels = ["conda-forge"]
 platforms = ["win-64", "linux-64", "linux-aarch64", "osx-arm64"]
