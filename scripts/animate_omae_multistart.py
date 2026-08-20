@@ -86,6 +86,12 @@ def main():
     ap.add_argument("--fps", type=int, default=25)
     ap.add_argument("--stride", type=int, default=1,
                     help="draw every Nth layout (2 halves the runtime)")
+    ap.add_argument("--spacing-D", type=float, default=3.0,
+                    help="minimum spacing in rotor diameters, drawn as a dashed "
+                         "circle of radius spacing/2 per turbine (tangent circles "
+                         "= exactly at the spacing). Defaults to the 3D the OMAE "
+                         "paper states in Eq. 9; the runs did not enforce it, so "
+                         "overlapping (red) circles are constraint violations.")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -131,16 +137,39 @@ def main():
     ax_m.fill(poly[:, 0] / 1e3, poly[:, 1] / 1e3, color="0.5", alpha=0.05, zorder=1)
     ax_m.plot(nx / 1e3, ny / 1e3, "^", color=GREY, ms=3, alpha=0.55, zorder=2,
               label="neighbouring farms (9)")
-    cur, = ax_m.plot([], [], "o", mfc="none", mec="0.35", mew=0.9, ms=6,
+    cur, = ax_m.plot([], [], "o", mfc="none", mec="0.35", mew=0.7, ms=3.5,
                      zorder=4, label="this start")
-    champ, = ax_m.plot([], [], "o", mfc=BLUE, mec="k", mew=0.3, ms=7,
-                       zorder=5, label="best so far")
+    champ, = ax_m.plot([], [], "o", mfc=BLUE, mec="k", mew=0.25, ms=2.6,
+                       zorder=6, label="best so far")
+
+    # Dashed circles of radius spacing/2: two turbines meet the reference
+    # spacing exactly when their circles are tangent, so any overlap is a
+    # violation. This study optimised AEP with only a polygon projection - no
+    # spacing constraint - so the circles are a yardstick, not a constraint.
+    from matplotlib.collections import EllipseCollection
+    D_km = 240.0 / 1e3
+    circ_d = args.spacing_D * D_km          # circle diameter = spacing
+    rings = EllipseCollection(
+        widths=circ_d, heights=circ_d, angles=0.0, units="xy",
+        offsets=np.empty((0, 2)), offset_transform=ax_m.transData,
+        facecolors="none", edgecolors=BLUE, linewidths=0.6,
+        linestyles=(0, (3, 2)), alpha=0.55, zorder=5)
+    ax_m.add_collection(rings)
     ax_m.set_aspect("equal")
     ax_m.set_xlabel("easting (km)")
     ax_m.set_ylabel("northing (km)")
     ax_m.grid(alpha=0.2)
+    # Frame the target farm: the spacing circles are 720 m across and would be
+    # sub-pixel at the 80 km scale of the whole cluster. Neighbouring farms
+    # still show around the edges for context.
+    mg = 2.0
+    ax_m.set_xlim(BOUNDARY[:, 0].min() / 1e3 - mg, BOUNDARY[:, 0].max() / 1e3 + mg)
+    ax_m.set_ylim(BOUNDARY[:, 1].min() / 1e3 - mg, BOUNDARY[:, 1].max() / 1e3 + mg)
     ax_m.legend(loc="lower right", fontsize=8.5, framealpha=0.92)
     ttl_m = ax_m.set_title("", fontsize=11, fontweight="bold")
+    txt_m = ax_m.text(0.015, 0.985, "", transform=ax_m.transAxes, ha="left",
+                      va="top", fontsize=8.5, color="0.2", zorder=8,
+                      bbox=dict(fc="white", ec="0.75", alpha=0.92, pad=3))
 
     # ---- Pareto scatter ----
     ax_p.scatter(absent, present, s=6, c="0.86", zorder=1)   # ghost of the full run
@@ -184,16 +213,29 @@ def main():
         w = recs[best_lib_i[k]]
         cur.set_data(r["x"] / 1e3, r["y"] / 1e3)
         champ.set_data(w["x"] / 1e3, w["y"] / 1e3)
+        rings.set_offsets(np.column_stack([w["x"] / 1e3, w["y"] / 1e3]))
+        dm = np.sqrt(np.where(np.eye(len(w["x"])), np.inf,
+                              (w["x"][:, None] - w["x"][None, :]) ** 2
+                              + (w["y"][:, None] - w["y"][None, :]) ** 2))
+        viol = dm.min(axis=1) < args.spacing_D * 240.0
+        rings.set_edgecolors(np.where(viol, RED, BLUE))
         new = " NEW BEST" if (k > 0 and best_lib_i[k] != best_lib_i[k - 1]) else ""
         ttl_m.set_text(f"start {k+1}/{n}   seed {r['seed']}   "
                        f"{r['strategy']}{new}")
+        n_bad = int((np.triu(dm, 1)[np.triu(np.ones_like(dm), 1) > 0]
+                     < args.spacing_D * 240.0).sum())
+        txt_m.set_text(
+            f"circles = {args.spacing_D:.0f}D minimum spacing (paper Eq. 9)\n"
+            f"closest pair {dm.min()/240.0:.2f}D — "
+            f"{n_bad} violating pair{'' if n_bad == 1 else 's'}")
         sc_seen.set_offsets(np.column_stack([absent[:k+1], present[:k+1]]))
         pt_cur.set_data([absent[k]], [present[k]])
         pt_win.set_data([absent[best_lib_i[k]]], [present[best_lib_i[k]]])
         mk_l.set_data([k + 1], [absent[best_lib_i[k]]])
         mk_c.set_data([k + 1], [present[best_con_i[k]]])
         txt_r.set_text(f"regret so far: {regret[k]:.2f} GWh")
-        return cur, champ, ttl_m, sc_seen, pt_cur, pt_win, mk_l, mk_c, txt_r
+        return (cur, champ, rings, ttl_m, txt_m, sc_seen, pt_cur, pt_win,
+                mk_l, mk_c, txt_r)
 
     out = Path(args.out or f"paper_v3/figures/omae_multistart_A{args.A}.mp4")
     out.parent.mkdir(parents=True, exist_ok=True)
