@@ -63,6 +63,13 @@ def load_cluster():
     others = [z for z in zones if z["name"] != TARGET_NAME]
 
     tgt_poly = np.column_stack([target["x"], target["y"]])
+    # The tender zones are stored clockwise and are not all convex, but the
+    # solver's boundary penalty takes the convex half-plane path and assumes CCW
+    # winding - fed a CW polygon it reports every turbine as outside. Take the
+    # convex hull (whose 2-D vertices are CCW), matching how the paper's runner
+    # prepares the same zone in run_regret_cross_section.py.
+    from scipy.spatial import ConvexHull
+    tgt_poly = tgt_poly[ConvexHull(tgt_poly).vertices]
     cx, cy = tgt_poly[:, 0].mean(), tgt_poly[:, 1].mean()
 
     # neighbour turbines: seed 0, turbine type 0, farms 1..9 of all_layouts.h5
@@ -81,43 +88,64 @@ def load_cluster():
     return tgt_poly, nbr, other_polys
 
 
-def sgd_trajectory(objective, x0, y0, boundary, min_spacing, n_iter, lr,
-                   alpha=1.0, record_every=1):
-    """Plain penalised ADAM, recording the layout at every step.
+def sgd_trajectory(aep_fn, x0, y0, boundary, min_spacing, n_iter, lr,
+                   record_every=1):
+    """Run the paper's own solver one step at a time, recording the layout.
 
-    Deliberately simple and self-contained: the production solver returns only
-    the final layout, and here we want the path.
+    ``topfarm_sgd_solve`` hides its iterations inside a ``lax.while_loop`` and
+    returns only the converged layout, but the animation needs the path. This
+    drives the same ``_sgd_step`` with the same state and settings, so the
+    trajectory is the one the study's optimiser actually walks.
     """
-    from pixwake.optim.boundary import containment_penalty
+    from dataclasses import replace as dc_replace
+
+    from pixwake.optim.sgd import (
+        SGDSettings, _compute_mid_bisection, _init_sgd_state, _sgd_step,
+        boundary_penalty, spacing_penalty,
+    )
+
+    settings = SGDSettings(learning_rate=lr, max_iter=n_iter,
+                           additional_constant_lr_iterations=0, tol=0.0)
+    settings = dc_replace(settings, mid=_compute_mid_bisection(
+        learning_rate=settings.learning_rate,
+        gamma_min=settings.gamma_min_factor,
+        max_iter=settings.max_iter,
+        lower=settings.bisect_lower, upper=settings.bisect_upper))
 
     bnd = jnp.asarray(boundary)
+    rho = settings.ks_rho
 
-    def penalised(x, y):
-        aep = -objective(x, y)
-        pen_b = containment_penalty(x, y, bnd)
-        d2 = ((x[:, None] - x[None, :]) ** 2 + (y[:, None] - y[None, :]) ** 2)
-        d2 = d2 + jnp.eye(len(x)) * 1e12
-        viol = jnp.maximum(0.0, min_spacing ** 2 - d2)
-        pen_s = jnp.sum(viol) / (min_spacing ** 2)
-        return -aep + alpha * (pen_b + pen_s)
+    def neg_aep(x, y):
+        return -aep_fn(x, y)
 
-    grad = jax.jit(jax.grad(penalised, argnums=(0, 1)))
+    def penalty(x, y):
+        return (settings.boundary_weight * boundary_penalty(x, y, bnd, rho)
+                + settings.spacing_weight * spacing_penalty(x, y, min_spacing, rho))
+
+    grad_obj = jax.jit(jax.grad(neg_aep, argnums=(0, 1)))
+    grad_con = jax.jit(jax.grad(penalty, argnums=(0, 1)))
+    step = jax.jit(partial(_sgd_step, settings=settings))
+
     x, y = jnp.asarray(x0), jnp.asarray(y0)
-    mx = my = vx = vy = jnp.zeros_like(x)
-    b1, b2, eps = 0.9, 0.999, 1e-8
-    frames = []
+
+    # A polygon wound the wrong way makes every turbine read as out of bounds,
+    # which the optimiser "fixes" by collapsing the layout onto a point. Catch
+    # that here rather than in the animation.
+    pen0 = float(boundary_penalty(x, y, bnd, rho))
+    if pen0 > 1.0:
+        raise ValueError(
+            f"initial layout scores boundary penalty {pen0:.3g} but was built "
+            "inside the polygon - check the boundary winding is CCW")
+
+    gx, gy = grad_obj(x, y)
+    state = _init_sgd_state(x, y, gx, gy, settings)
+
+    frames = [(np.array(x), np.array(y))]
     for t in range(1, n_iter + 1):
-        gx, gy = grad(x, y)
-        mx = b1 * mx + (1 - b1) * gx
-        my = b1 * my + (1 - b1) * gy
-        vx = b2 * vx + (1 - b2) * gx ** 2
-        vy = b2 * vy + (1 - b2) * gy ** 2
-        mhx, mhy = mx / (1 - b1 ** t), my / (1 - b1 ** t)
-        vhx, vhy = vx / (1 - b2 ** t), vy / (1 - b2 ** t)
-        step = lr * (1.0 if t < n_iter * 0.6 else 0.25)
-        x = x - step * mhx / (jnp.sqrt(vhx) + eps)
-        y = y - step * mhy / (jnp.sqrt(vhy) + eps)
-        if t % record_every == 0 or t == 1:
+        gox, goy = grad_obj(x, y)
+        gcx, gcy = grad_con(x, y)
+        x, y, state = step(x, y, state, gox, goy, gcx, gcy)
+        if t % record_every == 0 or t == n_iter:
             frames.append((np.array(x), np.array(y)))
     return frames
 
@@ -127,7 +155,7 @@ def main():
     ap.add_argument("--iters", type=int, default=600)
     ap.add_argument("--frames", type=int, default=120)
     ap.add_argument("--n-target", type=int, default=66)
-    ap.add_argument("--lr", type=float, default=40.0)
+    ap.add_argument("--lr", type=float, default=50.0)
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--out", type=str, default="paper_v3/figures/omae_no_regret.mp4")
     args = ap.parse_args()
@@ -166,17 +194,28 @@ def main():
     print(f"scoring {n_f} frames of each trajectory with neighbours present...")
     score_b = np.array([float(aep_with(jnp.asarray(a), jnp.asarray(b))) for a, b in blind])
     score_i = np.array([float(aep_with(jnp.asarray(a), jnp.asarray(b))) for a, b in informed])
+    # the blind layout scored in the world it was designed for: no neighbours.
+    # The gap to score_b is the wake loss the neighbours impose no matter what.
+    alone_b = np.array([float(aep_alone(jnp.asarray(a), jnp.asarray(b))) for a, b in blind])
+    wake_loss = alone_b - score_b
     regret = score_i - score_b
-    print(f"final: blind {score_b[-1]:.1f} GWh   informed {score_i[-1]:.1f} GWh   "
-          f"regret {regret[-1]:+.2f} GWh ({100*regret[-1]/score_i[-1]:+.3f}% of AEP)")
+    print(f"final: blind {score_b[-1]:.1f} GWh   informed {score_i[-1]:.1f} GWh")
+    print(f"  neighbour wake loss {wake_loss[-1]:.1f} GWh "
+          f"({100*wake_loss[-1]/alone_b[-1]:.2f}% of stand-alone AEP)")
+    print(f"  design regret       {regret[-1]:+.1f} GWh "
+          f"({100*regret[-1]/score_i[-1]:+.3f}% of AEP, "
+          f"{100*regret[-1]/wake_loss[-1]:.1f}% of the loss)")
+    shift = np.hypot(blind[-1][0] - informed[-1][0], blind[-1][1] - informed[-1][1])
+    print(f"  layouts differ by {shift.mean()/D:.1f}D mean, {shift.max()/D:.1f}D max")
 
     # ---------------- figure ----------------
-    fig = plt.figure(figsize=(13.5, 7.6))
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.45, 1], height_ratios=[1, 1],
-                          wspace=0.16, hspace=0.32)
+    fig = plt.figure(figsize=(13.5, 8.6))
+    gs = fig.add_gridspec(3, 2, width_ratios=[1.15, 1],
+                          height_ratios=[1.15, 1, 1], wspace=0.2, hspace=0.42)
     ax = fig.add_subplot(gs[:, 0])
-    ax_a = fig.add_subplot(gs[0, 1])
-    ax_r = fig.add_subplot(gs[1, 1])
+    axz = fig.add_subplot(gs[0, 1])
+    ax_a = fig.add_subplot(gs[1, 1])
+    ax_r = fig.add_subplot(gs[2, 1])
 
     for p in other_polys:
         ax.add_patch(MplPolygon(p / 1000, closed=True, facecolor="0.85",
@@ -186,10 +225,36 @@ def main():
     ax.plot(nbr[:, 0] / 1000, nbr[:, 1] / 1000, ".", color="0.45", ms=2.2,
             zorder=2, label="neighbouring farms (9)")
 
-    sc_b, = ax.plot([], [], "o", mfc="none", mec=BLUE, mew=1.5, ms=6,
+    # Both runs start from the same layout and are stepped in lockstep, so
+    # turbine i in one is turbine i in the other - index pairing is exact here
+    # and the links show how far knowing about the neighbours moved each machine.
+    from matplotlib.collections import LineCollection
+    links = LineCollection([], colors="0.35", linewidths=0.9, zorder=5)
+    ax.add_collection(links)
+    sc_b, = ax.plot([], [], "o", mfc=BLUE, mec="white", mew=0.6, ms=5.5,
                     zorder=6, label="designed blind")
-    sc_i, = ax.plot([], [], "o", mfc="none", mec=RED, mew=1.5, ms=6,
-                    zorder=6, label="designed informed")
+    sc_i, = ax.plot([], [], "o", mfc="none", mec=RED, mew=1.6, ms=8,
+                    zorder=7, label="designed informed")
+    # At cluster scale the two designs sit on top of one another (they differ by
+    # well under a rotor diameter), so this panel carries the actual comparison.
+    axz.add_patch(MplPolygon(tgt_poly / 1000, closed=True, facecolor="white",
+                             edgecolor="k", lw=1.4, zorder=1))
+    linksz = LineCollection([], colors="0.35", linewidths=0.9, zorder=5)
+    axz.add_collection(linksz)
+    sc_bz, = axz.plot([], [], "o", mfc=BLUE, mec="white", mew=0.6, ms=4.5, zorder=6)
+    sc_iz, = axz.plot([], [], "o", mfc="none", mec=RED, mew=1.4, ms=7, zorder=7)
+    zm = 1.5
+    axz.set_xlim(tgt_poly[:, 0].min() / 1000 - zm, tgt_poly[:, 0].max() / 1000 + zm)
+    axz.set_ylim(tgt_poly[:, 1].min() / 1000 - zm, tgt_poly[:, 1].max() / 1000 + zm)
+    axz.set_aspect("equal")
+    axz.set_xticks([]); axz.set_yticks([])
+    axz.set_facecolor("#F4F6F8")
+    for s in axz.spines.values():
+        s.set_edgecolor("0.4")
+    axz.set_title("the two designs, up close", fontsize=10, pad=4)
+    txt_z = axz.text(0.5, -0.055, "", transform=axz.transAxes, ha="center",
+                     va="top", fontsize=8.5, color="0.25")
+
     allx = np.concatenate([nbr[:, 0], tgt_poly[:, 0]]) / 1000
     ally = np.concatenate([nbr[:, 1], tgt_poly[:, 1]]) / 1000
     m = 4
@@ -211,36 +276,61 @@ def main():
     ax_a.legend(fontsize=8, loc="lower right")
     ax_a.set_title("Both scored the same way", fontsize=10)
 
-    ax_r.axhline(0, color="k", lw=1)
-    ax_r.plot(it, regret, color="0.25", lw=2)
-    pr, = ax_r.plot([], [], "o", color="0.15", ms=7)
-    ax_r.set_xlabel("optimisation step")
-    ax_r.set_ylabel("design regret (GWh)")
-    ax_r.grid(alpha=0.3)
-    span = max(2.0, float(np.abs(regret).max()) * 1.6)
-    ax_r.set_ylim(-span, span)
-    txt = ax_r.text(0.5, 0.88, "", transform=ax_r.transAxes, ha="center",
-                    fontsize=13, fontweight="bold")
+    # The point of the animation lives in this panel: the neighbours take a
+    # large bite out of AEP, and designing around them wins back almost none of
+    # it. Drawn on one shared axis so the two bars are directly comparable.
+    bars = ax_r.barh([1, 0], [0, 0], height=0.55,
+                     color=["0.55", RED], edgecolor="k", lw=0.8)
+    ax_r.set_yticks([1, 0])
+    ax_r.set_yticklabels(["wake loss from\nneighbours",
+                          "recovered by\ndesigning informed"], fontsize=9)
+    ax_r.set_xlim(0, wake_loss.max() * 1.62)
+    ax_r.set_xlabel("GWh / year")
+    ax_r.grid(alpha=0.3, axis="x")
+    ax_r.set_title("Unavoidable loss vs recoverable regret", fontsize=10)
+    lbl = [ax_r.text(0, 1, "", va="center", fontsize=10, fontweight="bold"),
+           ax_r.text(0, 0, "", va="center", fontsize=10, fontweight="bold")]
 
-    fig.suptitle("Danish Energy Island: designing blind costs nothing here",
-                 fontsize=14.5, fontweight="bold", y=0.975)
+    fig.suptitle(
+        f"Danish Energy Island: neighbours cost {100*wake_loss[-1]/alone_b[-1]:.1f}% of AEP, "
+        f"designing for them wins back {100*regret[-1]/score_i[-1]:.1f}%",
+        fontsize=14, fontweight="bold", y=0.975)
+
+    pad = wake_loss.max() * 0.012
 
     def update(k):
         bx, by = blind[k]
         ix, iy = informed[k]
         sc_b.set_data(bx / 1000, by / 1000)
         sc_i.set_data(ix / 1000, iy / 1000)
+        segs = [[(a / 1000, b / 1000), (c / 1000, d / 1000)]
+                for a, b, c, d in zip(bx, by, ix, iy)]
+        links.set_segments(segs)
+        linksz.set_segments(segs)
+        sc_bz.set_data(bx / 1000, by / 1000)
+        sc_iz.set_data(ix / 1000, iy / 1000)
+        sep = np.hypot(bx - ix, by - iy)
+        txt_z.set_text(f"mean separation {sep.mean()/D:.2f}D, "
+                       f"max {sep.max()/D:.2f}D")
         ttl.set_text(f"step {it[k]:4d}   —   two designs of the same farm")
         pb.set_data([it[k]], [score_b[k]])
         pi.set_data([it[k]], [score_i[k]])
-        pr.set_data([it[k]], [regret[k]])
-        txt.set_text(f"regret {regret[k]:+.2f} GWh   "
-                     f"({100*regret[k]/score_i[k]:+.3f}% of AEP)")
-        return sc_b, sc_i, pb, pi, pr, ttl, txt
+        for bar, val in zip(bars, (wake_loss[k], max(regret[k], 0.0))):
+            bar.set_width(val)
+        lbl[0].set_position((wake_loss[k] + pad, 1))
+        lbl[0].set_text(f"{wake_loss[k]:.0f} GWh  "
+                        f"({100*wake_loss[k]/alone_b[k]:.1f}%)")
+        lbl[1].set_position((max(regret[k], 0.0) + pad, 0))
+        lbl[1].set_text(f"{regret[k]:.0f} GWh  "
+                        f"({100*regret[k]/score_i[k]:.2f}%)")
+        return (sc_b, sc_i, links, sc_bz, sc_iz, linksz, txt_z, pb, pi, ttl,
+                *bars, *lbl)
 
     print("rendering...")
-    anim = animation.FuncAnimation(fig, update, frames=n_f, interval=1000 / args.fps,
-                                   blit=False)
+    # hold the converged state so the final numbers stay readable on screen
+    seq = list(range(n_f)) + [n_f - 1] * (3 * args.fps)
+    anim = animation.FuncAnimation(fig, update, frames=seq,
+                                   interval=1000 / args.fps, blit=False)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     anim.save(str(out), writer=animation.FFMpegWriter(fps=args.fps, bitrate=3200))
