@@ -55,6 +55,12 @@ def main():
     ap.add_argument("--total-iter", type=int, default=5000)
     ap.add_argument("--lr-init", type=float, default=50.0)
     ap.add_argument("--A", type=float, default=0.04)
+    ap.add_argument("--seed-base", type=int, default=1000,
+                    help="start seed; use a different base for held-out "
+                         "validation so configs are not re-scored on the seeds "
+                         "they were selected on")
+    ap.add_argument("--tag", default="tune",
+                    help="output filename prefix")
     ap.add_argument("--output-dir", default="analysis/dei_tune_A0.04")
     args = ap.parse_args()
 
@@ -73,7 +79,7 @@ def main():
     aeps, spac, viol = [], [], []
     t0 = time.time()
     for s in range(args.n_seeds):
-        x0, y0 = dc.random_start(1000 + s, case["boundary_np"])
+        x0, y0 = dc.random_start(args.seed_base + s, case["boundary_np"])
         ox, oy = dc.solve(case, aep, x0, y0, sched, args.total_iter, args.lr_init)
         a = float(aep(ox, oy))
         sp, nv = dc.spacing_report(ox, oy)
@@ -86,14 +92,15 @@ def main():
     feasible = all(v == 0 for v in viol)
     result = dict(index=args.index, label=label, config=cfg, A=args.A,
                   total_iter=args.total_iter, lr_init=args.lr_init,
-                  n_seeds=args.n_seeds, aeps=aeps, mean_aep=float(np.mean(aeps)),
+                  n_seeds=args.n_seeds, seed_base=args.seed_base,
+                  aeps=aeps, mean_aep=float(np.mean(aeps)),
                   min_aep=float(np.min(aeps)), min_spacing_D=float(np.min(spac)),
                   total_violations=int(np.sum(viol)), feasible=bool(feasible),
                   seconds=time.time() - t0)
 
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"tune_{args.index:04d}.json").write_text(json.dumps(result, indent=2))
+    (out / f"{args.tag}_{args.index:04d}.json").write_text(json.dumps(result, indent=2))
     print(f"[tune] mean AEP {result['mean_aep']:.1f} GWh  feasible={feasible}  "
           f"{result['seconds']/60:.1f} min", flush=True)
 
