@@ -28,16 +28,31 @@ WORKDIR=/work/users/juqu/cluster-tradeoffs
 cd "${WORKDIR}"
 mkdir -p logs
 
+# Several array tasks share a node, so staging must be serialised: a bare
+# "if [ ! -d ]" lets concurrent tasks cp/untar the same tarball on top of each
+# other and every one of them ends up with a broken interpreter.
 LOCAL_ENV=/tmp/pixi_env
-if [ ! -d "${LOCAL_ENV}" ]; then
+exec 9>/tmp/pixi_env.lock
+flock 9
+if [ ! -x "${LOCAL_ENV}/bin/python" ]; then
     echo "Staging pixi env from tarball ($(hostname))..."
-    cp "${WORKDIR}/pixi_env.tar" /tmp/pixi_env.tar
-    tar xf /tmp/pixi_env.tar -C /tmp/
+    rm -rf "${LOCAL_ENV}" /tmp/default
+    cp "${WORKDIR}/pixi_env.tar" "/tmp/pixi_env.$$.tar"
+    tar xf "/tmp/pixi_env.$$.tar" -C /tmp/
+    rm -f "/tmp/pixi_env.$$.tar"
     mv /tmp/default "${LOCAL_ENV}"
-    rm -f /tmp/pixi_env.tar
 fi
+flock -u 9
+exec 9>&-
+
 PYTHON="${LOCAL_ENV}/bin/python"
 export PYTHONHOME="${LOCAL_ENV}"
+
+# Never let a broken env look like a completed task.
+if [ ! -x "${PYTHON}" ]; then
+    echo "ERROR: env staging failed on $(hostname)"
+    exit 1
+fi
 
 echo "=== tune index=${SLURM_ARRAY_TASK_ID} host=$(hostname) start=$(date) ==="
 
@@ -48,5 +63,7 @@ ${PYTHON} -u scripts/run_dei_tune.py \
     --total-iter 5000 \
     --A 0.04 \
     --output-dir analysis/dei_tune_A0.04
+RC=$?
 
-echo "=== exit=$? end=$(date) ==="
+echo "=== exit=${RC} end=$(date) ==="
+exit ${RC}

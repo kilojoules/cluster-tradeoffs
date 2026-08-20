@@ -32,16 +32,29 @@ WORKDIR=/work/users/juqu/cluster-tradeoffs
 cd "${WORKDIR}"
 mkdir -p logs
 
+# Serialised staging: concurrent tasks on one node otherwise clobber the same
+# tarball and all end up without an interpreter (seen on job 4715449).
 LOCAL_ENV=/tmp/pixi_env
-if [ ! -d "${LOCAL_ENV}" ]; then
+exec 9>/tmp/pixi_env.lock
+flock 9
+if [ ! -x "${LOCAL_ENV}/bin/python" ]; then
     echo "Staging pixi env from tarball ($(hostname))..."
-    cp "${WORKDIR}/pixi_env.tar" /tmp/pixi_env.tar
-    tar xf /tmp/pixi_env.tar -C /tmp/
+    rm -rf "${LOCAL_ENV}" /tmp/default
+    cp "${WORKDIR}/pixi_env.tar" "/tmp/pixi_env.$$.tar"
+    tar xf "/tmp/pixi_env.$$.tar" -C /tmp/
+    rm -f "/tmp/pixi_env.$$.tar"
     mv /tmp/default "${LOCAL_ENV}"
-    rm -f /tmp/pixi_env.tar
 fi
+flock -u 9
+exec 9>&-
+
 PYTHON="${LOCAL_ENV}/bin/python"
 export PYTHONHOME="${LOCAL_ENV}"
+
+if [ ! -x "${PYTHON}" ]; then
+    echo "ERROR: env staging failed on $(hostname)"
+    exit 1
+fi
 
 PARAMS=analysis/dei_tune_A0.04/tuned_params.json
 if [ ! -f "${PARAMS}" ]; then
@@ -57,5 +70,7 @@ ${PYTHON} -u scripts/run_dei_production.py \
     --total-iter 5000 \
     --params "${PARAMS}" \
     --output-dir analysis/dei_A0.04_spaced
+RC=$?
 
-echo "=== exit=$? end=$(date) ==="
+echo "=== exit=${RC} end=$(date) ==="
+exit ${RC}

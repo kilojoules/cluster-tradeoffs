@@ -19,6 +19,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("indir", type=Path)
     ap.add_argument("--out-name", default="tuned_params.json")
+    ap.add_argument("--min-configs", type=int, default=100,
+                    help="refuse to pick a winner from fewer results than this")
     args = ap.parse_args()
 
     rows = []
@@ -34,9 +36,23 @@ def main():
     ref = next((r for r in rows if r["label"] == "funwake_iter192"), None)
 
     print(f"{len(rows)} configs evaluated, {len(feasible)} feasible")
-    if ref:
-        print(f"reference funwake_iter192: mean AEP {ref['mean_aep']:.1f} GWh "
-              f"(feasible={ref['feasible']})")
+
+    # Without the published schedule there is nothing to beat, and a winner
+    # chosen from whichever tasks happened to survive is a selection artifact.
+    # Job 4715449 lost 109/129 tasks to an env-staging race and still produced
+    # a confident-looking "winner" - refuse instead.
+    if ref is None:
+        raise SystemExit(
+            "reference funwake_iter192 (index 0) is missing - cannot tell whether "
+            "any config beats the published schedule. Re-run index 0 first.")
+    if args.min_configs and len(rows) < args.min_configs:
+        raise SystemExit(
+            f"only {len(rows)} configs present, expected at least {args.min_configs}. "
+            "Check for failed array tasks before trusting a winner "
+            "(--min-configs 0 to override).")
+
+    print(f"reference funwake_iter192: mean AEP {ref['mean_aep']:.1f} GWh "
+          f"(feasible={ref['feasible']})")
 
     if not feasible:
         raise SystemExit("no feasible config - widen the search or raise total_iter")
@@ -44,12 +60,12 @@ def main():
     feasible.sort(key=lambda r: r["mean_aep"], reverse=True)
     print("\ntop 5 feasible:")
     for r in feasible[:5]:
-        d = f"{r['mean_aep'] - ref['mean_aep']:+.1f}" if ref else "n/a"
         print(f"  {r['label']:>16s}  mean {r['mean_aep']:8.1f} GWh  "
-              f"({d} vs published)  min spacing {r['min_spacing_D']:.2f}D")
+              f"({r['mean_aep'] - ref['mean_aep']:+.1f} vs published)  "
+              f"min spacing {r['min_spacing_D']:.2f}D")
 
     win = feasible[0]
-    if ref and ref["feasible"] and win["mean_aep"] <= ref["mean_aep"]:
+    if ref["feasible"] and win["mean_aep"] <= ref["mean_aep"]:
         # Falling back is a real outcome, not a failure: the published schedule
         # already tuned well for this farm.
         print("\nno tuned config beat the published schedule; keeping funwake_iter192")
@@ -60,7 +76,8 @@ def main():
         label=win["label"], config=win["config"], mean_aep=win["mean_aep"],
         min_spacing_D=win["min_spacing_D"], n_seeds=win["n_seeds"],
         total_iter=win["total_iter"], lr_init=win["lr_init"],
-        beat_published=(bool(ref) and win["mean_aep"] > ref["mean_aep"]),
+        beat_published=(win["mean_aep"] > ref["mean_aep"]),
+        published_mean_aep=ref["mean_aep"], n_configs_considered=len(rows),
     ), indent=2))
     print(f"\nwinner: {win['label']}  ->  {out}")
 
