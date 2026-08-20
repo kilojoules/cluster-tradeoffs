@@ -157,6 +157,11 @@ def main():
     ap.add_argument("--n-target", type=int, default=66)
     ap.add_argument("--lr", type=float, default=50.0)
     ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--fm-res", type=int, default=0,
+                    help="wake-field backdrop resolution per axis; 0 disables. "
+                         "Needs >=400 to resolve individual wakes over this "
+                         "140 km domain - below that they alias into stripes, "
+                         "and each frame costs ~14 s to compute.")
     ap.add_argument("--out", type=str, default="paper_v3/figures/omae_no_regret.mp4")
     args = ap.parse_args()
 
@@ -208,6 +213,29 @@ def main():
     shift = np.hypot(blind[-1][0] - informed[-1][0], blind[-1][1] - informed[-1][1])
     print(f"  layouts differ by {shift.mean()/D:.1f}D mean, {shift.max()/D:.1f}D max")
 
+    # Wake field for the single heaviest sector of the DEI rose, recomputed as
+    # the informed layout moves. It is a backdrop, not part of the objective -
+    # the AEP numbers above are the full 24-sector rose.
+    fields = None
+    if args.fm_res > 0:
+        j = int(np.argmax(np.array(weights)))
+        fm_wd, fm_ws = float(np.array(wd)[j]), float(np.array(ws)[j])
+        gx = jnp.linspace(float(min(nbr[:, 0].min(), tgt_poly[:, 0].min())),
+                          float(max(nbr[:, 0].max(), tgt_poly[:, 0].max())), args.fm_res)
+        gy = jnp.linspace(float(min(nbr[:, 1].min(), tgt_poly[:, 1].min())),
+                          float(max(nbr[:, 1].max(), tgt_poly[:, 1].max())), args.fm_res)
+        GX, GY = jnp.meshgrid(gx, gy)
+        print(f"computing {n_f} wake fields at {fm_wd:.0f} deg, {fm_ws:.1f} m/s "
+              f"({args.fm_res}x{args.fm_res})...")
+        fields = []
+        for a, b in informed:
+            u, _ = sim.flow_map(jnp.concatenate([jnp.asarray(a), nx]),
+                                jnp.concatenate([jnp.asarray(b), ny]),
+                                GX.ravel(), GY.ravel(),
+                                ws=fm_ws, wd=fm_wd, ti=TI)
+            fields.append(np.array(u).reshape(args.fm_res, args.fm_res))
+        fm_lo = float(min(f.min() for f in fields))
+
     # ---------------- figure ----------------
     fig = plt.figure(figsize=(13.5, 8.6))
     gs = fig.add_gridspec(3, 2, width_ratios=[1.15, 1],
@@ -217,13 +245,34 @@ def main():
     ax_a = fig.add_subplot(gs[1, 1])
     ax_r = fig.add_subplot(gs[2, 1])
 
+    mesh = None
+    if fields is not None:
+        mesh = ax.pcolormesh(np.array(GX) / 1000, np.array(GY) / 1000, fields[0],
+                             cmap="bone", vmin=fm_lo, vmax=fm_ws,
+                             shading="auto", zorder=0)
+        cb = fig.colorbar(mesh, ax=ax, orientation="horizontal",
+                          fraction=0.035, pad=0.09)
+        cb.set_label(f"wind speed (m/s), {fm_wd:.0f}$\\degree$ sector", fontsize=9)
+        cb.ax.tick_params(labelsize=8)
+
+    face = "none" if fields is not None else "0.85"
     for p in other_polys:
-        ax.add_patch(MplPolygon(p / 1000, closed=True, facecolor="0.85",
+        ax.add_patch(MplPolygon(p / 1000, closed=True, facecolor=face,
                                 edgecolor="0.55", lw=0.8, zorder=1))
+    # free stream renders near-white under "bone", so keep the annotations dark
     ax.add_patch(MplPolygon(tgt_poly / 1000, closed=True, facecolor="none",
                             edgecolor="k", lw=1.8, zorder=4))
-    ax.plot(nbr[:, 0] / 1000, nbr[:, 1] / 1000, ".", color="0.45", ms=2.2,
+    ax.plot(nbr[:, 0] / 1000, nbr[:, 1] / 1000, ".",
+            color="#F2C14E" if fields is not None else "0.45", ms=2.4,
             zorder=2, label="neighbouring farms (9)")
+    if fields is not None:
+        # arrow points downwind: meteorological wd is the direction wind comes FROM
+        th = np.deg2rad(270.0 - fm_wd)
+        ax.annotate("", xy=(0.30, 0.972), xytext=(0.30 - 0.11 * np.cos(th),
+                    0.972 - 0.11 * np.sin(th)), xycoords="axes fraction",
+                    arrowprops=dict(arrowstyle="-|>", color="#1A1A1A", lw=2.2))
+        ax.text(0.31, 0.952, f"wind {fm_wd:.0f}$\\degree$", transform=ax.transAxes,
+                color="#1A1A1A", fontsize=9, va="top", fontweight="bold")
 
     # Both runs start from the same layout and are stepped in lockstep, so
     # turbine i in one is turbine i in the other - index pairing is exact here
@@ -303,6 +352,8 @@ def main():
         ix, iy = informed[k]
         sc_b.set_data(bx / 1000, by / 1000)
         sc_i.set_data(ix / 1000, iy / 1000)
+        if mesh is not None:
+            mesh.set_array(fields[k].ravel())
         segs = [[(a / 1000, b / 1000), (c / 1000, d / 1000)]
                 for a, b, c, d in zip(bx, by, ix, iy)]
         links.set_segments(segs)
