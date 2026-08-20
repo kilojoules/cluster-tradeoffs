@@ -15,13 +15,80 @@ import json
 from pathlib import Path
 
 
+def select_from_holdout(args):
+    """Depart from the published schedule only on significant paired evidence.
+
+    A Sobol sweep's best config is the maximum of many noisy draws, so its
+    apparent margin is inflated by selection. Here every candidate is compared
+    to funwake_iter192 across the *same* held-out seeds, paired, and the
+    published schedule wins ties. On this farm the sweep's winner (sobol_77,
+    +12.1 GWh in-sample) came back at -14.1 GWh, t = -2.83.
+    """
+    import math
+
+    rows = [json.loads(p.read_text())
+            for p in sorted(args.indir.glob("holdout_*.json"))]
+    if not rows:
+        raise SystemExit(f"no holdout_*.json in {args.indir}")
+    ref = next((r for r in rows if r["label"] == "funwake_iter192"), None)
+    if ref is None:
+        raise SystemExit("holdout set has no funwake_iter192 reference")
+
+    ra = ref["aeps"]
+    n = len(ra)
+    print(f"{len(rows)} candidates on {n} held-out seeds (base {ref['seed_base']})\n")
+    print(f"{'candidate':>16s} {'mean':>9s} {'vs published':>13s} {'paired t':>9s}")
+
+    best, best_t = ref, 0.0
+    for r in sorted(rows, key=lambda r: -sum(r["aeps"]) / len(r["aeps"])):
+        a = r["aeps"]
+        mean = sum(a) / len(a)
+        if r is ref or len(a) != n:
+            print(f"{r['label']:>16s} {mean:9.1f} {mean - sum(ra)/n:+13.1f} {'—':>9s}")
+            continue
+        d = [ai - ri for ai, ri in zip(a, ra)]
+        dm = sum(d) / n
+        sd = math.sqrt(sum((x - dm) ** 2 for x in d) / (n - 1))
+        t = dm / (sd / math.sqrt(n)) if sd > 0 else 0.0
+        print(f"{r['label']:>16s} {mean:9.1f} {dm:+13.1f} {t:+9.2f}"
+              f"{'' if r['feasible'] else '   INFEASIBLE'}")
+        if r["feasible"] and t > args.t_crit and t > best_t:
+            best, best_t = r, t
+
+    if best is ref:
+        print(f"\nno candidate beat the published schedule at |t| > {args.t_crit}; "
+              "keeping funwake_iter192")
+    else:
+        print(f"\n{best['label']} beats the published schedule (t = {best_t:+.2f})")
+
+    out = args.indir / args.out_name
+    out.write_text(json.dumps(dict(
+        label=best["label"], config=best["config"],
+        selected_on="holdout", n_holdout_seeds=n, seed_base=ref["seed_base"],
+        holdout_mean_aep=sum(best["aeps"]) / n,
+        published_holdout_mean_aep=sum(ra) / n,
+        paired_t_vs_published=best_t, t_crit=args.t_crit,
+        beat_published=(best is not ref),
+    ), indent=2))
+    print(f"winner: {best['label']}  ->  {out}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("indir", type=Path)
     ap.add_argument("--out-name", default="tuned_params.json")
     ap.add_argument("--min-configs", type=int, default=100,
                     help="refuse to pick a winner from fewer results than this")
+    ap.add_argument("--holdout", action="store_true",
+                    help="select from holdout_*.json instead, requiring a "
+                         "significant paired improvement over the published "
+                         "schedule before departing from it")
+    ap.add_argument("--t-crit", type=float, default=2.2,
+                    help="paired-t threshold for --holdout (11 df ~ 2.2)")
     args = ap.parse_args()
+
+    if args.holdout:
+        return select_from_holdout(args)
 
     rows = []
     for p in sorted(args.indir.glob("tune_*.json")):
