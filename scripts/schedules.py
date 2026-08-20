@@ -90,6 +90,65 @@ def funwake_iter192(lr_init: float = 50.0):
     return apply
 
 
+def funwake_tunable(
+    lr_init: float = 50.0,
+    lr_peak_mult: float = 4.0,
+    lr_final_frac: float = 1e-4,
+    warmup_end: float = 0.05,
+    bump1_amp: float = 0.2,
+    bump2_amp: float = 0.3,
+    alpha_base_mult: float = 5.0,
+    alpha_extra_mult: float = 3.0,
+    dip_amp: float = 0.5,
+    beta1_v: float = 0.3,
+    beta2_v: float = 0.5,
+):
+    """FunWake iter_192's shape with its hard-coded constants exposed.
+
+    Defaults reproduce ``funwake_iter192`` exactly, so the tuned schedule is a
+    strict generalisation: a search that finds nothing better can always fall
+    back to the published schedule. ``lr_final_frac`` is the final learning rate
+    as a fraction of the peak (iter_192 uses 1/10000).
+    """
+    lr_ref = float(lr_init)
+
+    def apply(step, total_steps, lr0, alpha0):
+        t = step / total_steps
+        lr_peak = lr_peak_mult * lr_ref
+        lr_min = lr_peak * lr_final_frac
+        warmup_lr = lr_peak * t / warmup_end
+        cosine_t = (t - warmup_end) / (1.0 - warmup_end)
+        cosine_lr = lr_min + (lr_peak - lr_min) * 0.5 * (1.0 + jnp.cos(jnp.pi * cosine_t))
+        lr_base = jnp.where(t < warmup_end, warmup_lr, cosine_lr)
+        bump1 = bump1_amp * lr_peak * jnp.exp(-0.5 * ((t - 0.5) / 0.04) ** 2)
+        bump2 = bump2_amp * lr_peak * jnp.exp(-0.5 * ((t - 0.75) / 0.05) ** 2)
+        lr = lr_base + bump1 + bump2
+
+        alpha_base = alpha_base_mult * alpha0 * lr_peak / jnp.maximum(lr, 1e-10)
+        late = jnp.maximum(t - 0.5, 0.0) / 0.5
+        alpha_extra = alpha_extra_mult * alpha0 * late ** 2
+        dip = dip_amp * jnp.exp(-0.5 * ((t - 0.6) / 0.04) ** 2)
+        alpha = (alpha_base + alpha_extra) * (1.0 - dip)
+
+        return lr, alpha, jnp.float64(beta1_v), jnp.float64(beta2_v)
+    return apply
+
+
+# Search space for the Sobol sweep: name -> (low, high, log?)
+FUNWAKE_TUNABLE_SPACE = {
+    "lr_peak_mult":     (0.5, 12.0, False),
+    "lr_final_frac":    (1e-6, 1e-1, True),
+    "warmup_end":       (0.01, 0.30, False),
+    "bump1_amp":        (0.0, 0.8, False),
+    "bump2_amp":        (0.0, 0.8, False),
+    "alpha_base_mult":  (0.5, 20.0, True),
+    "alpha_extra_mult": (0.0, 12.0, False),
+    "dip_amp":          (0.0, 0.9, False),
+    "beta1_v":          (0.05, 0.9, False),
+    "beta2_v":          (0.1, 0.95, False),
+}
+
+
 def bayes_optimised(params: dict):
     """Cosine variant with BO-tuned hyperparameters.
 
@@ -107,4 +166,5 @@ SCHEDULES = {
     "sgd_baseline": sgd_baseline,
     "cosine": cosine_decay,
     "funwake_iter192": funwake_iter192,
+    "funwake_tunable": funwake_tunable,
 }
