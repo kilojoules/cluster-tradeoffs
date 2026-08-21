@@ -29,6 +29,7 @@ def scheduled_sgd_solve(
     ks_rho=100.0,
     boundary_weight=1.0,
     spacing_weight=1.0,
+    convex_boundary=True,
 ):
     """Run `total_iter` SGD steps under `schedule_apply`.
 
@@ -36,8 +37,21 @@ def scheduled_sgd_solve(
                     (lr, alpha, beta1, beta2)
     lr_init       : reference initial LR used to compute alpha0 (matches pixwake)
     """
+    # boundary_penalty takes the convex half-plane path, which assumes a convex
+    # polygon. On a non-convex site that path confines turbines to a strict
+    # subset of the lease, and its convex hull lets them outside it - so a
+    # concave boundary must go through polygon_sdf instead.
+    if convex_boundary:
+        def _bnd(x, y):
+            return boundary_penalty(x, y, boundary, ks_rho)
+    else:
+        from pixwake.optim.boundary import containment_penalty
+
+        def _bnd(x, y):
+            return containment_penalty(x, y, boundary, convex=False)
+
     def constraint_penalty(x, y):
-        return boundary_weight * boundary_penalty(x, y, boundary, ks_rho) + \
+        return boundary_weight * _bnd(x, y) + \
                spacing_weight * spacing_penalty(x, y, min_spacing, ks_rho)
 
     grad_obj = jax.grad(objective_fn, argnums=(0, 1))

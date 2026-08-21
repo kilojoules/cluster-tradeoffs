@@ -29,9 +29,11 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 # rose key -> (colour, how to build it)
+# Order here sets the legend order top-to-bottom. Colours are bound per entry,
+# so reordering the legend never re-colours a curve.
 ROSES = [
-    ("dei", "#2E6FB7", "DEI site"),
     ("a0.9_f1.0", "#C8382E", "concentrated,\nunidirectional"),
+    ("dei", "#2E6FB7", "DEI site"),
     ("a0.5_f0.0", "#2E8B57", "moderate,\nbidirectional"),
 ]
 DISTS = {2: ("-", "2D gap"), 10: ("--", "10D gap")}

@@ -32,8 +32,9 @@ print = partial(print, flush=True)
 
 NEIGHBOR_FILE = Path("re_precomputed_layouts.h5")
 BLUE, RED, GREY = "#2E6FB7", "#C8382E", "#9AA3AB"
+ORANGE_HEX = "#E8871A"
 
-BOUNDARY = np.array([
+_RAW_ZONE = np.array([
     706694.3923283464, 6224158.532895836,
     703972.0844905999, 6226906.597455995,
     702624.6334635273, 6253853.5386425415,
@@ -41,6 +42,24 @@ BOUNDARY = np.array([
     715639.3355871611, 6260664.6846508905,
     721593.2420745814, 6257906.998015941,
 ]).reshape((-1, 2))
+
+
+def design_domain(hull: bool):
+    """Polygon the layouts were actually optimized inside.
+
+    The spacing-enforced rerun uses the convex hull of the tender zone, because
+    the solver's boundary penalty needs a convex polygon. Drawing the raw
+    hexagon underneath those layouts makes ~6% of turbines look out of bounds
+    when they are in the hull's extra sliver, so the figure must show whichever
+    polygon the run was constrained by.
+    """
+    if not hull:
+        return _RAW_ZONE
+    from scipy.spatial import ConvexHull
+    return _RAW_ZONE[ConvexHull(_RAW_ZONE).vertices]
+
+
+BOUNDARY = _RAW_ZONE
 
 
 def load_neighbors():
@@ -96,6 +115,15 @@ def main():
     ap.add_argument("--pool", default=None,
                     help="merged layouts_combined.h5 to animate; defaults to the "
                          "original OMAE pool for this A")
+    ap.add_argument("--hull-boundary", action="store_true",
+                    help="draw the convex hull of the tender zone - the domain "
+                         "the spacing-enforced rerun optimized inside. Without "
+                         "this the raw hexagon is drawn, which is right for the "
+                         "original OMAE pool.")
+    ap.add_argument("--show-rings", action="store_true",
+                    help="draw the spacing circles on the running champion; off "
+                         "by default because every layout here is feasible and "
+                         "66 dashed circles bury the layouts underneath")
     ap.add_argument("--subtitle", default=None,
                     help="line under the title, e.g. which AEP metric applies")
     ap.add_argument("--out", default=None)
@@ -119,21 +147,28 @@ def main():
         best_lib_i[k], best_con_i[k] = bl, bc
     # both champions scored with neighbours present
     regret = present[best_con_i] - present[best_lib_i]
+    # expressed against the best achievable AEP with no neighbours, so the
+    # number reads as "this much of the stand-alone resource is recoverable by
+    # designing for the neighbours"
+    regret_pct = 100.0 * regret / absent[best_lib_i]
 
     print(f"A={args.A}: {n} layouts")
     print(f"  final liberal champion  : seed {recs[best_lib_i[-1]]['seed']} "
           f"({recs[best_lib_i[-1]]['strategy']}) absent {absent[best_lib_i[-1]]:.1f}")
     print(f"  final conservative champ: seed {recs[best_con_i[-1]]['seed']} "
           f"({recs[best_con_i[-1]]['strategy']}) present {present[best_con_i[-1]]:.1f}")
-    print(f"  final regret {regret[-1]:.2f} GWh; "
+    print(f"  final regret {regret_pct[-1]:.3f}% of stand-alone AEP "
+          f"({regret[-1]:.2f} GWh); "
           f"same layout wins both: {best_lib_i[-1] == best_con_i[-1]}")
 
     nx, ny = load_neighbors()
-    poly = np.vstack([BOUNDARY, BOUNDARY[:1]])
+    bnd = design_domain(args.hull_boundary)
+    poly = np.vstack([bnd, bnd[:1]])
 
-    fig = plt.figure(figsize=(14, 8))
+    fig = plt.figure(figsize=(14, 7.6))
     gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.15], height_ratios=[1.25, 1],
-                          wspace=0.22, hspace=0.34)
+                          wspace=0.22, hspace=0.30,
+                          left=0.055, right=0.95, top=0.955, bottom=0.075)
     ax_m = fig.add_subplot(gs[:, 0])
     ax_p = fig.add_subplot(gs[0, 1])
     ax_r = fig.add_subplot(gs[1, 1])
@@ -143,10 +178,16 @@ def main():
     ax_m.fill(poly[:, 0] / 1e3, poly[:, 1] / 1e3, color="0.5", alpha=0.05, zorder=1)
     ax_m.plot(nx / 1e3, ny / 1e3, "^", color=GREY, ms=3, alpha=0.55, zorder=2,
               label="neighbouring farms (9)")
-    cur, = ax_m.plot([], [], "o", mfc="none", mec="0.35", mew=0.7, ms=3.5,
-                     zorder=4, label="this start")
-    champ, = ax_m.plot([], [], "o", mfc=BLUE, mec="k", mew=0.25, ms=2.6,
-                       zorder=6, label="best so far")
+    # The sequence alternates liberal and conservative layouts, so the current
+    # start is drawn in its own strategy colour - otherwise there is no way to
+    # tell which objective the flashing layout was optimized for. Both running
+    # champions are shown, matching the two stars in the scatter.
+    cur, = ax_m.plot([], [], "o", mfc="none", mec=BLUE, mew=0.8, ms=3.6,
+                     alpha=0.42, zorder=4)
+    champ, = ax_m.plot([], [], "o", mfc=BLUE, mec="k", mew=0.4, ms=5.2,
+                       zorder=7, label="best blind (deployed)")
+    champ_c, = ax_m.plot([], [], "s", mfc=ORANGE_HEX, mec="k", mew=0.4, ms=5.0,
+                         zorder=6, label="best informed (deployed)")
 
     # Dashed circles of radius spacing/2: two turbines meet the reference
     # spacing exactly when their circles are tangent, so any overlap is a
@@ -160,7 +201,8 @@ def main():
         offsets=np.empty((0, 2)), offset_transform=ax_m.transData,
         facecolors="none", edgecolors=BLUE, linewidths=0.6,
         linestyles=(0, (3, 2)), alpha=0.55, zorder=5)
-    ax_m.add_collection(rings)
+    if args.show_rings:
+        ax_m.add_collection(rings)
     ax_m.set_aspect("equal")
     ax_m.set_xlabel("easting (km)")
     ax_m.set_ylabel("northing (km)")
@@ -169,12 +211,23 @@ def main():
     # sub-pixel at the 80 km scale of the whole cluster. Neighbouring farms
     # still show around the edges for context.
     mg = 2.0
-    ax_m.set_xlim(BOUNDARY[:, 0].min() / 1e3 - mg, BOUNDARY[:, 0].max() / 1e3 + mg)
-    ax_m.set_ylim(BOUNDARY[:, 1].min() / 1e3 - mg, BOUNDARY[:, 1].max() / 1e3 + mg)
-    ax_m.legend(loc="lower right", fontsize=8.5, framealpha=0.92)
-    ttl_m = ax_m.set_title("", fontsize=11, fontweight="bold")
+    ax_m.set_xlim(bnd[:, 0].min() / 1e3 - mg, bnd[:, 0].max() / 1e3 + mg)
+    ax_m.set_ylim(bnd[:, 1].min() / 1e3 - mg, bnd[:, 1].max() / 1e3 + mg)
+    ax_m.legend(handles=[
+        Line2D([], [], marker="^", lw=0, color=GREY, ms=5,
+               label="neighbouring farms (9)"),
+        Line2D([], [], marker="o", lw=0, mfc="none", mec="0.35", mew=0.9, ms=6,
+               label="this start (colour = its objective)"),
+        Line2D([], [], marker="o", lw=0, color=BLUE, ms=6, mec="k", mew=0.3,
+               label="best blind (deployed)"),
+        Line2D([], [], marker="s", lw=0, color=ORANGE_HEX, ms=6, mec="k", mew=0.3,
+               label="best informed (deployed)")],
+        loc="lower right", fontsize=7.5, framealpha=0.92)
+    ax_m.set_title("Target farm: the two layouts you would deploy",
+                   fontsize=11, fontweight="bold")
     txt_m = ax_m.text(0.015, 0.985, "", transform=ax_m.transAxes, ha="left",
                       va="top", fontsize=8.5, color="0.2", zorder=8,
+                      family="monospace",
                       bbox=dict(fc="white", ec="0.75", alpha=0.92, pad=3))
 
     # ---- Pareto scatter ----
@@ -187,7 +240,13 @@ def main():
     pt_colors = np.where(is_lib, BLUE, RED)
     sc_seen = ax_p.scatter([], [], s=12, c=[], zorder=2)
     pt_cur, = ax_p.plot([], [], "o", mfc="none", mec="k", mew=1.4, ms=9, zorder=4)
-    pt_win, = ax_p.plot([], [], "*", color=BLUE, ms=20, mec="k", mew=0.5, zorder=5)
+    # the two layouts a developer would actually deploy: best under each
+    # objective. Orange rather than red so the champion is not confused with the
+    # red cloud of conservative-optimized starts behind it.
+    pt_win, = ax_p.plot([], [], "*", color=BLUE, ms=22, mec="k", mew=0.6, zorder=6,
+                        label="deploy if designed blind")
+    pt_win_c, = ax_p.plot([], [], "*", color=ORANGE_HEX, ms=22, mec="k", mew=0.6,
+                          zorder=6, label="deploy if designed informed")
     ax_p.set_xlabel("AEP without neighbours (GWh)")
     ax_p.set_ylabel("AEP with neighbours (GWh)")
     ax_p.grid(alpha=0.3)
@@ -196,8 +255,12 @@ def main():
         Line2D([], [], marker="o", lw=0, color=BLUE, ms=6, alpha=0.6,
                label="designed blind"),
         Line2D([], [], marker="o", lw=0, color=RED, ms=6, alpha=0.6,
-               label="designed informed")],
-        fontsize=8, loc="lower left", framealpha=0.9)
+               label="designed informed"),
+        Line2D([], [], marker="*", lw=0, color=BLUE, ms=13, mec="k", mew=0.5,
+               label="best blind (deployed)"),
+        Line2D([], [], marker="*", lw=0, color=ORANGE_HEX, ms=13, mec="k",
+               mew=0.5, label="best informed (deployed)")],
+        fontsize=7.5, loc="lower left", framealpha=0.9)
 
     # ---- running champions ----
     # The two objectives sit ~420 GWh apart, so a shared axis would flatten both
@@ -215,52 +278,59 @@ def main():
     ax_r2.set_ylabel("best with neighbours (GWh)", color=RED, fontsize=9)
     ax_r.tick_params(axis="y", labelcolor=BLUE, labelsize=8)
     ax_r2.tick_params(axis="y", labelcolor=RED, labelsize=8)
+
+    # Give both axes the same span in GWh, each centred on its own series. The
+    # two objectives sit ~800 GWh apart so they cannot share one range, but
+    # letting them autoscale independently means a 10 GWh step draws taller on
+    # whichever axis happens to be zoomed in - here the red span was 180 GWh
+    # against blue's 50, making the conservative staircase look 3.5x steeper
+    # than it is. Equal spans make the two curves directly comparable.
+    ya, yb = absent[best_lib_i], present[best_con_i]
+    span = max(ya.max() - ya.min(), yb.max() - yb.min())
+    span = max(span, 1e-6) * 1.30
+    for axis, ys in ((ax_r, ya), (ax_r2, yb)):
+        mid = 0.5 * (ys.max() + ys.min())
+        axis.set_ylim(mid - span / 2, mid + span / 2)
     ax_r.grid(alpha=0.3)
     ax_r.legend(handles=[l1, l2], fontsize=8, loc="lower left")
     txt_r = ax_r.text(0.98, 0.06, "", transform=ax_r.transAxes, va="bottom",
                       ha="right", fontsize=10, fontweight="bold", zorder=6,
                       bbox=dict(fc="white", ec="0.7", alpha=0.9, pad=2.5))
 
-    sub = "" if args.stride == 1 else f" (every {args.stride}th shown)"
-    # "one winner" is the OMAE outcome, not a given - say what actually happened
-    tail = ("one winner" if best_lib_i[-1] == best_con_i[-1]
-            else f"regret {regret[-1]:.1f} GWh")
-    fig.suptitle(f"Danish Energy Island, A = {args.A}: "
-                 f"{n} starts{sub}, {tail}",
-                 fontsize=14, fontweight="bold", y=0.985)
-    if args.subtitle:
-        fig.text(0.5, 0.947, args.subtitle, ha="center", fontsize=9.5,
-                 style="italic", color="0.3")
-
     def update(k):
         r = recs[k]
         w = recs[best_lib_i[k]]
         cur.set_data(r["x"] / 1e3, r["y"] / 1e3)
+        cur.set_markeredgecolor(BLUE if r["strategy"] == "liberal" else RED)
         champ.set_data(w["x"] / 1e3, w["y"] / 1e3)
+        wc = recs[best_con_i[k]]
+        champ_c.set_data(wc["x"] / 1e3, wc["y"] / 1e3)
         rings.set_offsets(np.column_stack([w["x"] / 1e3, w["y"] / 1e3]))
         dm = np.sqrt(np.where(np.eye(len(w["x"])), np.inf,
                               (w["x"][:, None] - w["x"][None, :]) ** 2
                               + (w["y"][:, None] - w["y"][None, :]) ** 2))
         viol = dm.min(axis=1) < args.spacing_D * 240.0
         rings.set_edgecolors(np.where(viol, RED, BLUE))
-        new = " NEW BEST" if (k > 0 and best_lib_i[k] != best_lib_i[k - 1]) else ""
-        ttl_m.set_text(f"start {k+1}/{n}   seed {r['seed']}   "
-                       f"{r['strategy']}{new}")
+        # Fixed-width digits only, and no words that appear and vanish: the
+        # title used to rewrite itself 25 times a second, which flickers badly.
+        pass  # counter folded into the status box below
         n_bad = int((np.triu(dm, 1)[np.triu(np.ones_like(dm), 1) > 0]
                      < args.spacing_D * 240.0).sum())
         txt_m.set_text(
-            f"circles = {args.spacing_D:.0f}D minimum spacing (paper Eq. 9)\n"
-            f"closest pair {dm.min()/240.0:.2f}D — "
-            f"{n_bad} violating pair{'' if n_bad == 1 else 's'}")
+            f"start {k+1:>4d} / {n}   {r['strategy']:<12s}\n"
+            f"closest pair {dm.min()/240.0:5.2f}D\n"
+            f"violations  {n_bad:2d}  (limit {args.spacing_D:.0f}D)")
         sc_seen.set_offsets(np.column_stack([absent[:k+1], present[:k+1]]))
         sc_seen.set_color(list(pt_colors[:k+1]))
         pt_cur.set_data([absent[k]], [present[k]])
         pt_win.set_data([absent[best_lib_i[k]]], [present[best_lib_i[k]]])
+        pt_win_c.set_data([absent[best_con_i[k]]], [present[best_con_i[k]]])
         mk_l.set_data([k + 1], [absent[best_lib_i[k]]])
         mk_c.set_data([k + 1], [present[best_con_i[k]]])
-        txt_r.set_text(f"regret so far: {regret[k]:.2f} GWh")
-        return (cur, champ, rings, ttl_m, txt_m, sc_seen, pt_cur, pt_win,
-                mk_l, mk_c, txt_r)
+        txt_r.set_text(f"regret so far: {regret_pct[k]:.2f}%"
+                       f"  ({regret[k]:.0f} GWh)")
+        return (cur, champ, champ_c, rings, txt_m, sc_seen, pt_cur, pt_win,
+                pt_win_c, mk_l, mk_c, txt_r)
 
     out = Path(args.out or f"paper_v3/figures/omae_multistart_A{args.A}.mp4")
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -96,7 +96,9 @@ def summarise(name, recs):
           f"absent {ab[i_lib]:8.1f}  present {pr[i_lib]:8.1f}")
     print(f"  best conservative seed {recs[i_con]['seed']:4d} [{recs[i_con]['strategy']:12s}] "
           f"absent {ab[i_con]:8.1f}  present {pr[i_con]:8.1f}")
-    print(f"  POOLED REGRET = {regret:.2f} GWh ({100*regret/pr[i_lib]:.3f}% of AEP)"
+    # denominator is the best stand-alone AEP, not the with-neighbours value
+    print(f"  POOLED REGRET = {100*regret/ab[i_lib]:.3f}% of stand-alone AEP "
+          f"({regret:.2f} GWh)"
           f"   same layout wins both: {i_lib == i_con}")
     print(f"  spacing: min {sp.min():.2f}D, median {np.median(sp):.2f}D; "
           f"{n_viol}/{len(recs)} layouts violate {MIN_SPACING_D:.0f}D")
@@ -157,8 +159,9 @@ def main():
         ax.set_xlabel("AEP without neighbours (GWh)")
         ax.set_ylabel("AEP with neighbours (GWh)")
         ax.grid(alpha=0.3)
-        ax.set_title(f"{title}\nregret {s['regret']:.1f} GWh "
-                     f"({100*s['regret']/s['pr'][s['i_lib']]:.2f}%)   "
+        ax.set_title(f"{title}\nregret "
+                     f"{100*s['regret']/s['ab'][s['i_lib']]:.2f}% of stand-alone "
+                     f"({s['regret']:.1f} GWh)   "
                      f"{s['n']} layouts, {s['n_viol']} infeasible",
                      fontsize=10)
         ax.legend(fontsize=8, loc="lower right")

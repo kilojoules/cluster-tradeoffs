@@ -67,12 +67,23 @@ def main():
         # later by pooling, so the optimizer label must not decide anything.
         a_abs, a_pre = float(aep_lib(ox, oy)), float(aep_con(ox, oy))
         sp, nv = dc.spacing_report(ox, oy)
+        # A layout that leaves the lease is not a layout. Checked against the
+        # true (non-convex) tender polygon, not its convex hull - an earlier
+        # version optimized against the hull and put 6.2% of turbines outside
+        # the real boundary while every containment check passed.
+        d_out = dc.outside_distance(ox, oy)
+        n_out = int((d_out > 1.0).sum())
+        if n_out:
+            raise SystemExit(
+                f"[prod] seed {args.seed} {strategy}: {n_out} turbine(s) outside "
+                f"the tender polygon, worst {d_out.max():.1f} m - aborting")
         out.append(dict(strategy=strategy, x=np.asarray(ox), y=np.asarray(oy),
                         aep_absent=a_abs, aep_present=a_pre,
-                        min_spacing_D=sp, violations=nv))
+                        min_spacing_D=sp, violations=nv,
+                        max_outside_m=float(d_out.max())))
         print(f"[prod] {strategy:12s} absent {a_abs:8.1f}  present {a_pre:8.1f}  "
-              f"spacing {sp:.2f}D  {nv} violations  {(time.time()-t)/60:.1f} min",
-              flush=True)
+              f"spacing {sp:.2f}D  {nv} viol  outside {d_out.max():.2f} m  "
+              f"{(time.time()-t)/60:.1f} min", flush=True)
 
     od = Path(args.output_dir)
     od.mkdir(parents=True, exist_ok=True)
@@ -88,6 +99,7 @@ def main():
             g.attrs["aep_present"] = r["aep_present"]
             g.attrs["min_spacing_D"] = r["min_spacing_D"]
             g.attrs["spacing_violations"] = r["violations"]
+            g.attrs["max_outside_m"] = r["max_outside_m"]
         f.attrs["n_layouts"] = len(out)
         f.attrs["A"] = args.A
         f.attrs["schedule"] = sched_name
