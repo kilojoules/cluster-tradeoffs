@@ -175,8 +175,6 @@ def main():
     ax_s.set_ylabel("learning rate", fontsize=9)
     ax_s.set_ylim(0, float(lr_arr.max()) * 1.08)
     ax_s.grid(alpha=0.3)
-    ax_s.set_title("FunWake iter_192 schedule (warmup, cosine, two bumps)",
-                   fontsize=10)
 
     # The schedule sets two things per step, not one: the learning rate above
     # and the constraint penalty weight here. FunWake ramps alpha up as the
@@ -195,7 +193,6 @@ def main():
     a_lo, a_hi = alpha_arr[warm:].min(), alpha_arr[warm:].max()
     ax_c.set_ylim(a_lo * 0.5, a_hi * 3.0)
     ax_c.grid(alpha=0.3)
-    ax_c.set_title("Constraint penalty weight (same schedule)", fontsize=10)
 
     fig.suptitle(f"Danish Energy Island, A = {args.A}: one solve, "
                  f"{dc.MIN_SPACING_D:.0f}D spacing enforced",

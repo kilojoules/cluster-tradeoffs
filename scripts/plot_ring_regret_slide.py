@@ -115,8 +115,6 @@ def main():
                         markeredgecolor=color, markeredgewidth=2.0)
 
     ax.axvspan(4.5, 8.5, color="0.5", alpha=0.10, zorder=0)
-    ax.text(6.5, ax.get_ylim()[1] * 0.97, "ring forced outward\nby packing limit",
-            ha="center", va="top", fontsize=12.5, color="0.35")
     ax.grid(True, alpha=0.3)
     ax.set_xlim(0.5, 8.5)
     ax.set_xticks(range(1, 9))
@@ -130,11 +128,9 @@ def main():
     y_top, dy, sz = 0.70, 0.245, 0.155
     for i, (key, color, caption) in enumerate(ROSES):
         y = y_top - i * dy
-        rax = fig.add_axes([0.715, y, sz, sz], projection="polar")
+        rax = fig.add_axes([0.735, y, sz, sz], projection="polar")
         wd, freq = rose_wd_freq(key)
         draw_rose(rax, wd, freq, color)
-        fig.text(0.715 + sz + 0.018, y + sz / 2, caption, fontsize=13.5,
-                 va="center", ha="left", color="0.15")
 
     # line-style key, kept separate from the roses so colour means rose only
     handles = [Line2D([], [], color="0.35", lw=3.0, ls=ls, label=lab)
