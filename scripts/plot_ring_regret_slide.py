@@ -120,7 +120,12 @@ def main():
     ax.set_xticks(range(1, 9))
     ax.set_xlabel("Number of neighbouring wind farms")
     ax.set_ylabel("Design regret (% of AEP)")
-    ax.set_title("More neighbours, less regret", fontweight="bold", pad=12)
+    # NOT "more neighbours, less regret": at fixed spacing (n<=4, filled
+    # markers) regret rises with n in all three roses. Past n=4 the ring is
+    # forced 1.6-2.9x farther out by neighbour-to-neighbour packing, so the
+    # decline there is confounded with distance and cannot be attributed to
+    # neighbour count.
+    ax.set_title("Regret peaks at four neighbours", fontweight="bold", pad=12)
 
     # ---- legend: the roses themselves ----
     fig.text(0.775, 0.905, "Wind resource", fontsize=15, fontweight="bold",
