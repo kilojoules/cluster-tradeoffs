@@ -46,6 +46,12 @@ def load_pool(path: Path):
             bad += 1
             continue
         with h:
+            # Both pools name the attribute aep_absent, but the OMAE files store
+            # a full-time-series value there while run_dei_production.py stores a
+            # binned-rose one. The name cannot tell them apart - only the
+            # provenance can, and the rerun's files carry a `schedule` attribute
+            # that the OMAE files do not.
+            src_rose = "schedule" in h.attrs
             for k in h:
                 if not k.startswith("layout_"):
                     continue
@@ -56,10 +62,18 @@ def load_pool(path: Path):
                                          (x[:, None] - x[None, :]) ** 2
                                          + (y[:, None] - y[None, :]) ** 2))
                     iu = np.triu_indices(len(x), 1)
+                    # Prefer the re-scored full-time-series values when present;
+                    # otherwise the value is full_ts only if this file did not
+                    # come from the rerun. Mixing the two flips the sign of
+                    # regret (see rescore_dei_full_ts.py).
+                    has_ts = "aep_absent_ts" in g.attrs
                     recs.append(dict(
                         strategy=str(g.attrs["strategy"]), seed=int(g.attrs["seed"]),
-                        absent=float(g.attrs["aep_absent"]),
-                        present=float(g.attrs["aep_present"]),
+                        metric=("full_ts" if (has_ts or not src_rose) else "rose"),
+                        absent=float(g.attrs["aep_absent_ts"] if has_ts
+                                     else g.attrs["aep_absent"]),
+                        present=float(g.attrs["aep_present_ts"] if has_ts
+                                      else g.attrs["aep_present"]),
                         min_sp=float(d.min() / D),
                         viol=int((d[iu] < MIN_SPACING_D * D).sum()),
                         x=x, y=y))
@@ -94,6 +108,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--new", type=Path, default=Path("analysis/dei_A0.04_spaced"))
     ap.add_argument("--old", type=Path, default=Path("analysis/dei_A0.04"))
+    ap.add_argument("--allow-metric-mismatch", action="store_true",
+                    help="compare pools scored on different AEP metrics "
+                         "(produces a meaningless regret difference)")
     ap.add_argument("--out", type=Path,
                     default=Path("paper_v3/figures/dei_spaced_vs_omae.png"))
     args = ap.parse_args()
@@ -104,6 +121,23 @@ def main():
     old, obad = load_pool(args.old) if args.old.exists() else ([], 0)
     if nbad or obad:
         print(f"skipped {nbad + obad} unreadable group(s)")
+
+    # The OMAE pool is full-time-series; the rerun is binned-rose until it has
+    # been through rescore_dei_full_ts.py. Comparing across the two is what
+    # produced a spurious +1.4% regret, so refuse rather than repeat it.
+    m_new = {r["metric"] for r in new}
+    m_old = {r["metric"] for r in old} if old else set()
+    print(f"metric: new={'/'.join(sorted(m_new))}"
+          + (f"  old={'/'.join(sorted(m_old))}" if old else ""))
+    if len(m_new) > 1:
+        raise SystemExit("the new pool mixes rose and full_ts values - "
+                         "finish re-scoring before analysing")
+    if old and m_new != m_old and not args.allow_metric_mismatch:
+        raise SystemExit(
+            f"metric mismatch: new pool is {m_new.pop()}, OMAE pool is "
+            f"{m_old.pop()}. Run scripts/rescore_dei_full_ts.py on the new pool "
+            "first (--allow-metric-mismatch to override, but the comparison is "
+            "then meaningless).")
 
     s_new = summarise(f"3D spacing enforced, FunWake, 5000 iter  ({args.new})", new)
     s_old = summarise(f"OMAE original, no spacing constraint  ({args.old})", old) if old else None
