@@ -120,16 +120,13 @@ def main():
     ax.set_xticks(range(1, 9))
     ax.set_xlabel("Number of neighbouring wind farms")
     ax.set_ylabel("Design regret (% of AEP)")
-    # NOT "more neighbours, less regret": at fixed spacing (n<=4, filled
-    # markers) regret rises with n in all three roses. Past n=4 the ring is
-    # forced 1.6-2.9x farther out by neighbour-to-neighbour packing, so the
-    # decline there is confounded with distance and cannot be attributed to
-    # neighbour count.
-    ax.set_title("Regret peaks at four neighbours", fontweight="bold", pad=12)
+    # No title on purpose. Any headline here would have to be a causal claim,
+    # and the only one available is unsupported: at fixed spacing (n<=4, filled
+    # markers) regret RISES with neighbour count, while the decline past n=4
+    # coincides with the ring being forced 1.6-2.9x farther out by
+    # neighbour-to-neighbour packing. Let the speaker say what the curves mean.
 
     # ---- legend: the roses themselves ----
-    fig.text(0.775, 0.905, "Wind resource", fontsize=15, fontweight="bold",
-             ha="center")
     y_top, dy, sz = 0.70, 0.245, 0.155
     for i, (key, color, caption) in enumerate(ROSES):
         y = y_top - i * dy
