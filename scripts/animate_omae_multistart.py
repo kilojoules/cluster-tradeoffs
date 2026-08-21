@@ -305,21 +305,16 @@ def main():
         champ.set_data(w["x"] / 1e3, w["y"] / 1e3)
         wc = recs[best_con_i[k]]
         champ_c.set_data(wc["x"] / 1e3, wc["y"] / 1e3)
-        rings.set_offsets(np.column_stack([w["x"] / 1e3, w["y"] / 1e3]))
-        dm = np.sqrt(np.where(np.eye(len(w["x"])), np.inf,
-                              (w["x"][:, None] - w["x"][None, :]) ** 2
-                              + (w["y"][:, None] - w["y"][None, :]) ** 2))
-        viol = dm.min(axis=1) < args.spacing_D * 240.0
-        rings.set_edgecolors(np.where(viol, RED, BLUE))
-        # Fixed-width digits only, and no words that appear and vanish: the
-        # title used to rewrite itself 25 times a second, which flickers badly.
-        pass  # counter folded into the status box below
-        n_bad = int((np.triu(dm, 1)[np.triu(np.ones_like(dm), 1) > 0]
-                     < args.spacing_D * 240.0).sum())
-        txt_m.set_text(
-            f"start {k+1:>4d} / {n}   {r['strategy']:<12s}\n"
-            f"closest pair {dm.min()/240.0:5.2f}D\n"
-            f"violations  {n_bad:2d}  (limit {args.spacing_D:.0f}D)")
+        if args.show_rings:
+            dm = np.sqrt(np.where(np.eye(len(w["x"])), np.inf,
+                                  (w["x"][:, None] - w["x"][None, :]) ** 2
+                                  + (w["y"][:, None] - w["y"][None, :]) ** 2))
+            rings.set_offsets(np.column_stack([w["x"] / 1e3, w["y"] / 1e3]))
+            rings.set_edgecolors(
+                np.where(dm.min(axis=1) < args.spacing_D * 240.0, RED, BLUE))
+        # Fixed-width digits only, and nothing that appears and vanishes - the
+        # box used to rewrite itself 25 times a second, which flickers badly.
+        txt_m.set_text(f"start {k+1:>4d} / {n}")
         sc_seen.set_offsets(np.column_stack([absent[:k+1], present[:k+1]]))
         sc_seen.set_color(list(pt_colors[:k+1]))
         pt_cur.set_data([absent[k]], [present[k]])

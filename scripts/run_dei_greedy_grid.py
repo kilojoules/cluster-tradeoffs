@@ -710,6 +710,15 @@ def main():
         "regret_history": result.regret_history,
         "neighbor_x": [float(x) for x in result.neighbor_x],
         "neighbor_y": [float(y) for y in result.neighbor_y],
+        # The layouts were computed anyway and are what any figure of this run
+        # needs; without them a results file can only show neighbour dots on an
+        # empty polygon.
+        "liberal_x": [float(v) for v in result.liberal_x],
+        "liberal_y": [float(v) for v in result.liberal_y],
+        "target_x": [float(v) for v in result.target_x],
+        "target_y": [float(v) for v in result.target_y],
+        "boundary_x": [float(v) for v in boundary_np[:, 0]],
+        "boundary_y": [float(v) for v in boundary_np[:, 1]],
         "elapsed_s": elapsed,
         "config": {
             "wind_rose": args.wind_rose,
