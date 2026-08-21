@@ -26,6 +26,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import animation
+from matplotlib.lines import Line2D
 
 print = partial(print, flush=True)
 
@@ -92,10 +93,15 @@ def main():
                          "= exactly at the spacing). Defaults to the 3D the OMAE "
                          "paper states in Eq. 9; the runs did not enforce it, so "
                          "overlapping (red) circles are constraint violations.")
+    ap.add_argument("--pool", default=None,
+                    help="merged layouts_combined.h5 to animate; defaults to the "
+                         "original OMAE pool for this A")
+    ap.add_argument("--subtitle", default=None,
+                    help="line under the title, e.g. which AEP metric applies")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
-    recs = load_run(Path(f"analysis/dei_A{args.A}/layouts_combined.h5"))
+    recs = load_run(Path(args.pool or f"analysis/dei_A{args.A}/layouts_combined.h5"))
     recs = recs[::args.stride]
     n = len(recs)
     absent = np.array([r["absent"] for r in recs])
@@ -172,14 +178,26 @@ def main():
                       bbox=dict(fc="white", ec="0.75", alpha=0.92, pad=3))
 
     # ---- Pareto scatter ----
-    ax_p.scatter(absent, present, s=6, c="0.86", zorder=1)   # ghost of the full run
-    sc_seen = ax_p.scatter([], [], s=9, c="0.55", zorder=2)
+    # Colour by which optimizer produced the layout. Regret pooling stays
+    # strategy-blind; this only shows whether the two populations separate,
+    # which is the visual signature of a real design tradeoff.
+    is_lib = np.array([r["strategy"] == "liberal" for r in recs])
+    ax_p.scatter(absent[is_lib], present[is_lib], s=7, c=BLUE, alpha=0.13, zorder=1)
+    ax_p.scatter(absent[~is_lib], present[~is_lib], s=7, c=RED, alpha=0.13, zorder=1)
+    pt_colors = np.where(is_lib, BLUE, RED)
+    sc_seen = ax_p.scatter([], [], s=12, c=[], zorder=2)
     pt_cur, = ax_p.plot([], [], "o", mfc="none", mec="k", mew=1.4, ms=9, zorder=4)
     pt_win, = ax_p.plot([], [], "*", color=BLUE, ms=20, mec="k", mew=0.5, zorder=5)
     ax_p.set_xlabel("AEP without neighbours (GWh)")
     ax_p.set_ylabel("AEP with neighbours (GWh)")
     ax_p.grid(alpha=0.3)
     ax_p.set_title("Every start, both evaluations", fontsize=10)
+    ax_p.legend(handles=[
+        Line2D([], [], marker="o", lw=0, color=BLUE, ms=6, alpha=0.6,
+               label="designed blind"),
+        Line2D([], [], marker="o", lw=0, color=RED, ms=6, alpha=0.6,
+               label="designed informed")],
+        fontsize=8, loc="lower left", framealpha=0.9)
 
     # ---- running champions ----
     # The two objectives sit ~420 GWh apart, so a shared axis would flatten both
@@ -204,9 +222,15 @@ def main():
                       bbox=dict(fc="white", ec="0.7", alpha=0.9, pad=2.5))
 
     sub = "" if args.stride == 1 else f" (every {args.stride}th shown)"
+    # "one winner" is the OMAE outcome, not a given - say what actually happened
+    tail = ("one winner" if best_lib_i[-1] == best_con_i[-1]
+            else f"regret {regret[-1]:.1f} GWh")
     fig.suptitle(f"Danish Energy Island, A = {args.A}: "
-                 f"{n} starts{sub}, one winner",
-                 fontsize=14, fontweight="bold", y=0.975)
+                 f"{n} starts{sub}, {tail}",
+                 fontsize=14, fontweight="bold", y=0.985)
+    if args.subtitle:
+        fig.text(0.5, 0.947, args.subtitle, ha="center", fontsize=9.5,
+                 style="italic", color="0.3")
 
     def update(k):
         r = recs[k]
@@ -229,6 +253,7 @@ def main():
             f"closest pair {dm.min()/240.0:.2f}D — "
             f"{n_bad} violating pair{'' if n_bad == 1 else 's'}")
         sc_seen.set_offsets(np.column_stack([absent[:k+1], present[:k+1]]))
+        sc_seen.set_color(list(pt_colors[:k+1]))
         pt_cur.set_data([absent[k]], [present[k]])
         pt_win.set_data([absent[best_lib_i[k]]], [present[best_lib_i[k]]])
         mk_l.set_data([k + 1], [absent[best_lib_i[k]]])
