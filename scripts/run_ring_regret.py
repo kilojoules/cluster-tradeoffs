@@ -92,7 +92,20 @@ def ring_offsets_poly(n, base_bearing, gap_m, nbr_poly, min_neighbor_gap_m):
     return bearings, [mult * o for o, _ in base], [d for _, d in base], gaps, mult
 
 
-def ring_offsets(n, base_bearing, gap_m, min_neighbor_gap_m=None):
+def sector_bearings(n, base_bearing, span_deg=360.0):
+    """n bearings centred on base_bearing, spread over span_deg.
+
+    span=360 reproduces the evenly-spaced ring exactly. A narrow span clusters
+    the farms into one sector - set it upwind and you get the adversarial
+    configuration the ring deliberately cannot represent.
+    """
+    if span_deg >= 360.0:
+        return [(base_bearing + i * 360.0 / n) % 360.0 for i in range(n)]
+    step = span_deg / max(n, 1)
+    return [(base_bearing + (i - (n - 1) / 2.0) * step) % 360.0 for i in range(n)]
+
+
+def ring_offsets(n, base_bearing, gap_m, min_neighbor_gap_m=None, span_deg=360.0):
     """Centroid offsets for n evenly-spaced copies at nominal boundary gap.
 
     Returns (offsets, directions, realized_target_gaps, multiplier).
@@ -101,7 +114,7 @@ def ring_offsets(n, base_bearing, gap_m, min_neighbor_gap_m=None):
     """
     if min_neighbor_gap_m is None:
         min_neighbor_gap_m = MIN_NEIGHBOR_GAP_M
-    bearings = [(base_bearing + i * 360.0 / n) % 360.0 for i in range(n)]
+    bearings = sector_bearings(n, base_bearing, span_deg)
     base = []
     for b in bearings:
         offset, direction, _ = cs.centroid_offset_for_gap(boundary_np, b, gap_m)
@@ -166,6 +179,11 @@ def main():
     parser.add_argument("--ti", type=float, default=0.06)
     parser.add_argument("--schedule", type=str, default="funwake_iter192",
                         choices=["sgd_baseline", "funwake_iter192"])
+    parser.add_argument("--sector-span", type=float, default=360.0,
+                        help="angular span the farms occupy, centred on "
+                             "--base-bearing. 360 = evenly spaced ring "
+                             "(default); a narrow span clusters them in one "
+                             "sector, e.g. 60 upwind for a worst case.")
     parser.add_argument("--min-neighbor-gap-D", type=float, default=2.0,
                         help="Minimum boundary gap between neighbor copies. "
                              "Lower values let dense rings stay at the nominal "
@@ -316,7 +334,8 @@ def main():
         else:
             nbr_x_local, nbr_y_local = ref_x, ref_y
             bearings, offsets, directions, target_gaps, mult = ring_offsets(
-                n, args.base_bearing, gap_m, min_nbr_gap_m)
+                n, args.base_bearing, gap_m, min_nbr_gap_m,
+                span_deg=args.sector_span)
         print(f"  bearings: {[f'{b:.0f}' for b in bearings]}")
         print(f"  separation multiplier: {mult:.3f}  "
               f"realized target gaps (D): {[f'{g/D:.1f}' for g in target_gaps]}")
@@ -397,7 +416,9 @@ def main():
         json.dump({
             "n_target": n_target,
             "methodology": "ring_split_fixed_capacity" if args.split_neighbors
-                           else "ring_identical_copy",
+                           else ("sector_identical_copy"
+                                 if args.sector_span < 360.0
+                                 else "ring_identical_copy"),
             "base_bearing_deg": args.base_bearing,
             "nominal_gap_D": args.distance_D,
             "min_neighbor_gap_D": args.min_neighbor_gap_D,
