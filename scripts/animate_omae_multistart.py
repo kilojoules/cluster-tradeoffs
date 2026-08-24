@@ -263,38 +263,27 @@ def main():
         fontsize=7.5, loc="lower left", framealpha=0.9)
 
     # ---- running champions ----
-    # The two objectives sit ~420 GWh apart, so a shared axis would flatten both
-    # staircases into parallel lines. Give each its own scale.
+    # Both champions scored the SAME way - with neighbours present - so one
+    # axis is honest and the vertical gap between the curves IS the regret.
+    # Plotting best-absent against best-present on twin axes put the red curve
+    # above the blue one while red was 800 GWh lower, which read as the
+    # informed design generating more energy.
     k_ax = np.arange(1, n + 1)
-    ax_r2 = ax_r.twinx()
-    l1, = ax_r.plot(k_ax, absent[best_lib_i], color=BLUE, lw=1.8,
-                    label="best without neighbours")
-    l2, = ax_r2.plot(k_ax, present[best_con_i], color=RED, lw=1.8,
-                     label="best with neighbours")
+    l1, = ax_r.plot(k_ax, present[best_lib_i], color=BLUE, lw=2.0,
+                    label="best blind design, scored with neighbours")
+    l2, = ax_r.plot(k_ax, present[best_con_i], color=RED, lw=2.0,
+                    label="best informed design, scored with neighbours")
+    ax_r.fill_between(k_ax, present[best_lib_i], present[best_con_i],
+                      color=RED, alpha=0.15, zorder=0)
     mk_l, = ax_r.plot([], [], "o", color=BLUE, ms=6)
-    mk_c, = ax_r2.plot([], [], "o", color=RED, ms=6)
+    mk_c, = ax_r.plot([], [], "o", color=RED, ms=6)
     ax_r.set_xlabel("optimization start")
-    ax_r.set_ylabel("best without neighbours (GWh)", color=BLUE, fontsize=9)
-    ax_r2.set_ylabel("best with neighbours (GWh)", color=RED, fontsize=9)
-    ax_r.tick_params(axis="y", labelcolor=BLUE, labelsize=8)
-    ax_r2.tick_params(axis="y", labelcolor=RED, labelsize=8)
-
-    # Give both axes the same span in GWh, each centred on its own series. The
-    # two objectives sit ~800 GWh apart so they cannot share one range, but
-    # letting them autoscale independently means a 10 GWh step draws taller on
-    # whichever axis happens to be zoomed in - here the red span was 180 GWh
-    # against blue's 50, making the conservative staircase look 3.5x steeper
-    # than it is. Equal spans make the two curves directly comparable.
-    ya, yb = absent[best_lib_i], present[best_con_i]
-    span = max(ya.max() - ya.min(), yb.max() - yb.min())
-    span = max(span, 1e-6) * 1.30
-    for axis, ys in ((ax_r, ya), (ax_r2, yb)):
-        mid = 0.5 * (ys.max() + ys.min())
-        axis.set_ylim(mid - span / 2, mid + span / 2)
+    ax_r.set_ylabel("AEP with neighbours (GWh)", fontsize=9)
+    ax_r.tick_params(axis="y", labelsize=8)
     ax_r.grid(alpha=0.3)
-    ax_r.legend(handles=[l1, l2], fontsize=8, loc="lower left")
-    txt_r = ax_r.text(0.98, 0.06, "", transform=ax_r.transAxes, va="bottom",
-                      ha="right", fontsize=10, fontweight="bold", zorder=6,
+    ax_r.legend(handles=[l1, l2], fontsize=8, loc="lower right")
+    txt_r = ax_r.text(0.02, 0.94, "", transform=ax_r.transAxes, va="top",
+                      ha="left", fontsize=10, fontweight="bold", zorder=6,
                       bbox=dict(fc="white", ec="0.7", alpha=0.9, pad=2.5))
 
     def update(k):
@@ -320,7 +309,7 @@ def main():
         pt_cur.set_data([absent[k]], [present[k]])
         pt_win.set_data([absent[best_lib_i[k]]], [present[best_lib_i[k]]])
         pt_win_c.set_data([absent[best_con_i[k]]], [present[best_con_i[k]]])
-        mk_l.set_data([k + 1], [absent[best_lib_i[k]]])
+        mk_l.set_data([k + 1], [present[best_lib_i[k]]])
         mk_c.set_data([k + 1], [present[best_con_i[k]]])
         txt_r.set_text(f"regret so far: {regret_pct[k]:.2f}%"
                        f"  ({regret[k]:.0f} GWh)")
